@@ -80,6 +80,10 @@ test-plan FILE TESTS_DIR *ARGS:
 test-write ADW_ID:
     uv run adws/adw_test_write.py --config {{config}} --adw-id "{{ADW_ID}}"
 
+# bugs found? an arbiter rules, the builder fixes the code: just test-fix <adw_id> [--rule "TEST=bug:..."]
+test-fix ADW_ID *ARGS:
+    shift; uv run adws/adw_test_fix.py --config {{config}} --adw-id "{{ADW_ID}}" "$@"
+
 # plan, show, ask y/N, then write: just test-file src/calc.py tests [--focus "..."]
 test-file FILE TESTS_DIR *ARGS:
     id="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"; \

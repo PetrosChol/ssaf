@@ -22,7 +22,8 @@ FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_tester.py"
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
 from adw_modules import agents, mutation, permissions, quality, testing  # noqa: E402
-from adw_modules.data_types import PlannedCase, TestPlanOutput, TestRequest  # noqa: E402
+from adw_modules.data_types import (ArbiterOutput, BugRuling, PlannedCase, TestPlanOutput,  # noqa: E402
+                                   TestRequest)
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
@@ -54,8 +55,9 @@ def repo(tmp_path):
     config_path = root / "adws" / "adw_sssf_config" / "sssf.config.yaml"
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     for agent in config["agents"]:
-        if agent["name"] in ("test_planner", "tester"):
-            agent.update(coding_agent="claude_code", model="anthropic/haiku", harness_engineering=[])
+        if agent["name"] in ("test_planner", "tester", "arbiter", "builder"):
+            agent.update(coding_agent="claude_code", model="anthropic/haiku", harness_engineering=[],
+                         tools=[t for t in agent["tools"] if not t.startswith("mcp__")])
     config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     quality_py = root / "adws" / "adw_modules" / "quality.py"
     source = quality_py.read_text(encoding="utf-8")
@@ -77,9 +79,9 @@ def _env(scenario: str) -> dict:
     return {**env, "CLAUDE_PATH": str(FAKE), "FAKE_TESTER_SCENARIO": scenario}
 
 
-def _run(root: Path, scenario: str, *args: str) -> subprocess.CompletedProcess:
+def _run(root: Path, scenario: str, *args: str, **env: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, *args], cwd=root, capture_output=True, text=True,
-                          timeout=180, env=_env(scenario))
+                          timeout=180, env={**_env(scenario), **env})
 
 
 def _plan(root: Path, scenario: str, adw_id: str, folder: str = "tests") -> subprocess.CompletedProcess:
@@ -383,3 +385,127 @@ def test_other_languages_get_spaced_operators_and_booleans():
 def test_mutants_are_spread_over_the_file_not_taken_from_the_top():
     assert mutation._spread(list(range(100)), 4) == [0, 25, 50, 75]
     assert mutation._spread([1, 2], 20) == [1, 2]
+
+
+
+# ── adw_test_fix: an arbiter rules, the builder fixes the code ──────────────
+
+def _with_bug(repo: Path, adw_id: str) -> None:
+    """Plan and write against buggy code: the run ends with one suspected bug."""
+    (repo / "src" / "calc.py").write_text(CALC.format(body=BUGGY), encoding="utf-8")
+    _git(repo, "commit", "-qam", "introduce a bug")
+    _plan(repo, "bug", adw_id)
+    assert _write(repo, "bug", adw_id).returncode == 1
+
+
+def _fix(repo: Path, adw_id: str, *rules: str, **env: str) -> subprocess.CompletedProcess:
+    args = [a for rule in rules for a in ("--rule", rule)]
+    return _run(repo, "bug", "adws/adw_test_fix.py", "--adw-id", adw_id, *args, **env)
+
+
+BUG = "tests/test_calc.py::test_divide_by_zero_raises"
+
+
+@pytest.mark.fake_claude
+def test_a_confirmed_bug_is_fixed_in_the_code_and_lands_as_two_commits(repo):
+    _with_bug(repo, "fixa0001")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    result = _fix(repo, "fixa0001")
+    assert result.returncode == 0, result.stdout + result.stderr
+    phases = [n for n, _ in _phases(repo, "fixa0001")]
+    assert phases[phases.index("fix_request"):] == [
+        "fix_request", "arbitrate", "rulings", "fix_1", "test_1", "mutate_1",
+        "commit_fix", "commit_tests"]
+    assert _git(repo, "rev-parse", "HEAD~2").strip() == head
+    for ref, subject, files in (("HEAD~1", "Raise ZeroDivisionError for b == 0", ["src/calc.py"]),
+                                ("HEAD", "Add tests for src/calc.py", ["tests/test_calc.py"])):
+        assert _git(repo, "log", "-1", "--format=%s", ref).strip() == subject
+        assert _git(repo, "show", "--name-only", "--format=", ref).split() == files
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=CORRECT)
+    rulings = (_handoff(repo, "fixa0001") / "rulings.md").read_text(encoding="utf-8")
+    assert "BUG — fix the code (by the arbiter)" in rulings
+
+
+@pytest.mark.fake_claude
+def test_the_builder_cannot_pass_by_editing_the_new_tests(repo):
+    _with_bug(repo, "fixb0001")
+    result = _fix(repo, "fixb0001", FAKE_BUILDER="cheat")
+    assert result.returncode != 0
+    assert ("fix_1", "fail") in _phases(repo, "fixb0001")
+    assert "existing test, frozen" in result.stdout + result.stderr
+    assert "pytest.raises(ZeroDivisionError)" in (repo / "tests" / "test_calc.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.fake_claude
+def test_a_question_stops_the_run_and_the_engineers_answer_resumes_it(repo):
+    _with_bug(repo, "fixc0001")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    asked = _fix(repo, "fixc0001", FAKE_ARBITER="unclear")
+    assert asked.returncode == 1 and "needs your call" in asked.stdout
+    assert [n for n, _ in _phases(repo, "fixc0001")][-1] == "rulings"
+    assert "Should divide(1, 0) raise" in (_handoff(repo, "fixc0001") / "rulings.md").read_text(encoding="utf-8")
+    assert _git(repo, "rev-parse", "HEAD").strip() == head
+
+    answered = _fix(repo, "fixc0001", f"{BUG}=bug:raise ZeroDivisionError", FAKE_ARBITER="unclear")
+    assert answered.returncode == 0, answered.stdout + answered.stderr
+    phases = [n for n, _ in _phases(repo, "fixc0001")]
+    second = phases[len(phases) - 1 - phases[::-1].index("fix_request"):]
+    assert "arbitrate" not in second                       # the engineer ruled; no one else asked
+    assert "(by the engineer)" in (_handoff(repo, "fixc0001") / "rulings.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.fake_claude
+def test_a_test_ruled_wrong_is_repaired_and_the_code_is_left_alone(repo):
+    _with_bug(repo, "fixd0001")
+    result = _fix(repo, "fixd0001", FAKE_ARBITER="test_wrong")
+    assert result.returncode == 0, result.stdout + result.stderr
+    phases = [n for n, _ in _phases(repo, "fixd0001")]
+    assert "repair" in phases and "commit_tests" in phases
+    assert "commit_fix" not in phases and not any(p.startswith("fix_") and p[4:].isdigit() for p in phases)
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=BUGGY)
+
+
+@pytest.mark.fake_claude
+def test_a_fix_that_never_works_is_bounded_and_reported(repo):
+    _with_bug(repo, "fixe0001")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    result = _fix(repo, "fixe0001", FAKE_BUILDER="noop")
+    assert result.returncode == 1
+    phases = [n for n, _ in _phases(repo, "fixe0001")]
+    assert phases[-3:] == ["fix_4", "test_4", "report"]
+    assert "Still failing" in (_handoff(repo, "fixe0001") / "fix_report.md").read_text(encoding="utf-8")
+    assert _git(repo, "rev-parse", "HEAD").strip() == head
+
+
+@pytest.mark.fake_claude
+def test_fix_refuses_a_session_without_bugs_or_a_rule_for_an_unknown_test(repo):
+    _plan(repo, "green", "fixf0001", folder="qa")      # tests/ stays free for _with_bug
+    assert _write(repo, "green", "fixf0001").returncode == 0
+    nothing = _fix(repo, "fixf0001")
+    assert nothing.returncode != 0 and "no suspected bugs" in nothing.stderr
+    _with_bug(repo, "fixg0001")
+    unknown = _fix(repo, "fixg0001", "tests/test_calc.py::test_nope=bug")
+    assert unknown.returncode != 0 and "not suspected bugs" in unknown.stdout + unknown.stderr
+
+
+def test_engineer_rulings_parse_and_bad_ones_are_refused():
+    rule = testing.parse_rules(["tests/a.py::test_x=bug:return 404 for ids past int64"])[0]
+    assert (rule.test, rule.verdict, rule.expected, rule.by) == (
+        "tests/a.py::test_x", "confirmed", "return 404 for ids past int64", "engineer")
+    assert testing.parse_rules(["t=test:asserts the wrong field"])[0].verdict == "test_wrong"
+    for bad in ("t", "t=maybe", "=bug"):
+        with pytest.raises(SystemExit):
+            testing.parse_rules([bad])
+
+
+def test_the_rulings_gate_needs_one_complete_ruling_per_bug():
+    gate = testing.rulings_cover(["a", "b"])
+    ok = ArbiterOutput(status="success", rulings=[
+        BugRuling(test="a", verdict="confirmed", reasoning="r", expected="e"),
+        BugRuling(test="b", verdict="unclear", reasoning="r", question="q?")])
+    assert gate(ok, None).passed
+    bad = ArbiterOutput(status="success", rulings=[
+        BugRuling(test="a", verdict="confirmed", reasoning="r"),
+        BugRuling(test="c", verdict="test_wrong", reasoning="r")])
+    text = " ".join(gate(bad, None).violations)
+    assert "needs `expected`" in text and "b: no ruling" in text and "not sent" in text

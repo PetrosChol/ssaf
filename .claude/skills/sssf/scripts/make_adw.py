@@ -19,7 +19,8 @@ from pathlib import Path
 OUTPUT_TYPES = {"planner": "PlanOutput", "builder": "BuildOutput",
                 "scout": "ScoutOutput",
                 "reviewer": "ReviewOutput", "documenter": "DocumentOutput",
-                "test_planner": "TestPlanOutput", "tester": "TesterOutput"}
+                "test_planner": "TestPlanOutput", "tester": "TesterOutput",
+                "arbiter": "ArbiterOutput"}
 
 HEADER = '''#!/usr/bin/env -S uv run
 # /// script

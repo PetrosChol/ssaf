@@ -38,7 +38,7 @@ class PhaseHandle:
             raise RuntimeError("ph.call() is only valid inside an agent phase")
         return agents.execute(self.run, self.phase, call)
 
-    def commit(self, message: str) -> str:
+    def commit(self, message: str, leave_out: tuple[str, ...] = ()) -> str:
         """Commit what THIS RUN changed, and log exactly what that was.
 
         `git add -A` alone would also commit whatever the operator had lying
@@ -48,7 +48,9 @@ class PhaseHandle:
         left; the moment the run changes one, it is the run's work and goes in.
         """
         left_out = self.run.operator_paths()
-        sha = git_helper.commit_all(message, exclude=left_out)
+        # `leave_out` splits one run's work over several commits: what it names
+        # stays uncommitted for a later commit phase.
+        sha = git_helper.commit_all(message, exclude=[*left_out, *leave_out])
         payload = {"sha": sha, "branch": git_helper.current_branch(), "message": message}
         if left_out:
             payload["left_uncommitted"] = ", ".join(left_out)

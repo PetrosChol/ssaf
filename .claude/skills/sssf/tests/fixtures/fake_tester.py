@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in `claude` that plays test_planner and tester for the testing workflow.
+"""A stand-in `claude` that plays test_planner, tester, arbiter and builder for the testing workflow.
 
 It reads which task it was sent from the rendered user.md, does the file work a
 real agent would, and answers with the Report JSON. FAKE_TESTER_SCENARIO steers it:
@@ -13,6 +13,10 @@ real agent would, and answers with the Report JSON. FAKE_TESTER_SCENARIO steers 
     weak          writes a test that passes on broken code; strengthening fixes it
     equivalent    writes the weak test; strengthening calls every survivor equivalent
     stubborn      writes the weak test and "strengthens" it by rewriting it unchanged
+
+For adw_test_fix, FAKE_ARBITER picks every ruling (confirmed · test_wrong ·
+unclear, default confirmed) and FAKE_BUILDER the builder's move (fix: repair
+src/calc.py · cheat: edit the test instead · noop: touch the code, fix nothing).
 
 The file under test is always src/calc.py; the tests go in <folder>/test_calc.py,
 where <folder> is the tests folder the prompt names.
@@ -106,8 +110,53 @@ def strengthen(previous: dict) -> dict:
     if scenario == "equivalent":
         return tester({}, equivalent_mutants=[{"id": i, "reason": "fake says so"} for i in ids])
     content = WEAK if scenario == "stubborn" else GOOD.format(assertion="add(2, 2) == 4")
+    if os.environ.get("FAKE_ARBITER") == "test_wrong":      # keep the repair, pin real division too
+        content = Path(TEST_FILE).read_text(encoding="utf-8") + (
+            "\n\ndef test_divide_six_by_three():\n    assert divide(6, 3) == 2\n")
     Path(TEST_FILE).write_text(content, encoding="utf-8")
     return tester({}, changed_files=[TEST_FILE])
+
+
+FIXED_CALC = ('def add(a, b):\n    return a + b\n\n\ndef divide(a, b):\n'
+              '    """Divide a by b. Raises ZeroDivisionError when b is 0."""\n    return a / b\n')
+
+
+def section(name: str, until: str) -> str:
+    return prompt.split(f"### {name}", 1)[1].split(f"### {until}", 1)[0].strip()
+
+
+def arbitrate(previous: dict) -> dict:
+    verdict = os.environ.get("FAKE_ARBITER", "confirmed")
+    rulings = [{"test": b["test"], "verdict": verdict, "reasoning": "src/calc.py:6 documents it",
+                "expected": "divide(a, 0) raises ZeroDivisionError" if verdict == "confirmed" else "",
+                "question": "Should divide(1, 0) raise or return 0?" if verdict == "unclear" else ""}
+               for b in previous["suspected_bugs"]]
+    return {"status": "success", "summary": f"{len(rulings)} ruling(s)", "artifacts": [],
+            "rulings": rulings, "notes_for_next_agent": ""}
+
+
+def build() -> dict:
+    move = os.environ.get("FAKE_BUILDER", "fix")
+    if move == "cheat":
+        Path(TEST_FILE).write_text(GOOD.format(assertion="True").replace(
+            "with pytest.raises(ZeroDivisionError):\n        divide(1, 0)", "pass"), encoding="utf-8")
+        changed = [TEST_FILE]
+    elif move == "noop":
+        Path("src/calc.py").write_text(Path("src/calc.py").read_text() + "# looked at it\n")
+        changed = ["src/calc.py"]
+    else:
+        Path("src/calc.py").write_text(FIXED_CALC, encoding="utf-8")
+        changed = ["src/calc.py"]
+    return {"status": "success", "summary": f"builder: {move}", "artifacts": [],
+            "changed_files": changed, "commit_message": "Raise ZeroDivisionError for b == 0",
+            "notes_for_next_agent": ""}
+
+
+def repair() -> dict:
+    Path(TEST_FILE).write_text(GOOD.format(assertion="add(2, 2) == 4").replace(
+        "with pytest.raises(ZeroDivisionError):\n        divide(1, 0)", "assert divide(1, 0) == 0"),
+        encoding="utf-8")
+    return tester({}, changed_files=[TEST_FILE], fixed=["divide(1, 0) returns 0 by design"])
 
 
 def triage() -> dict:
@@ -126,10 +175,16 @@ def triage() -> dict:
 
 if "# Test Plan Task" in prompt:
     answer = plan()
+elif "# Arbitration Task" in prompt:
+    answer = arbitrate(json.loads(section("previous_envelope", "context_handoff_dir")))
+elif "# Build Task" in prompt:
+    answer = build()
 elif "# Test Task" in prompt:
     previous = prompt.split("### previous_envelope", 1)[1].split("### context_handoff_dir", 1)[0]
     if '"survivors"' in previous:
         answer = strengthen(json.loads(previous.strip()))
+    elif '"rulings"' in previous:
+        answer = repair()
     else:
         answer = triage() if '"passed": false' in previous else write()
 else:                                           # a gate correction: change nothing, repeat

@@ -238,6 +238,19 @@ def run_mutant(run, paths: list[str], name: str, timeout_seconds: int) -> Qualit
     return _run(spec, run)
 
 
+def run_tests_and_suite(run, paths: list[str]) -> QualityResult:
+    """The given test files, then the whole suite, as one result.
+
+    For a phase that changed CODE (adw_test_fix): the tests it was fixing must
+    pass, and nothing else the suite covers may have broken on the way.
+    """
+    new = _test_spec(paths)
+    new.name = "new_tests"
+    whole = _test_spec()
+    whole.name = "suite"
+    return _collect([_run(new, run), _run(whole, run)])
+
+
 def test_configured() -> bool:
     """False while the test block is still the placeholder.
 
