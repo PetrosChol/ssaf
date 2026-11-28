@@ -16,13 +16,15 @@
 
 ## Task
 
-Three kinds of send arrive here. Tell them apart by `previous_envelope`:
+Four kinds of send arrive here. Tell them apart by `previous_envelope`:
 
 **Write** — `previous_envelope` is the test plan (`TestPlanOutput`). Read `<context_handoff_dir>/test_plan.md` — the approved plan, possibly edited by the engineer — and write every case it lists, in the files it names, all inside the tests folder named in `prompt`. Do not change the file under test.
 
 **Triage** — `previous_envelope` has `"passed": false` and `failures`: the project's test command ran your tests and they failed. The output in `failures` is verbatim; the full log is in its `artifacts`. Triage each failure as your instructions say: repair the tests that are wrong, report the bugs that are real, change nothing else.
 
 **Strengthen** — `previous_envelope` has `survivors`: your tests pass, but they ALSO passed when the file under test was deliberately broken in each way listed (`original` vs `mutated` line). For each survivor, add or sharpen a test that passes on the real code and fails on the mutated line. If a change truly cannot alter behaviour (for example `x * 1` -> `x / 1`), list it in `equivalent_mutants` with the reason instead — the engineer reads every claim. Do not change the file under test, and keep every test you already have passing.
+
+**Repair** — `previous_envelope` has `rulings` with `"verdict": "test_wrong"`: an independent arbiter ruled these tests wrong. Read each `reasoning`, fix the test so it checks what the code is meant to do, and remove the test from `suspected_bugs`. Change nothing else.
 
 Then emit your `Report` JSON.
 

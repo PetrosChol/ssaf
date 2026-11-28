@@ -181,7 +181,7 @@ agents:
 
 **Existing tests are frozen.** Every test that exists when a session starts (`defaults.frozen_tests` says what a test looks like) is off-limits to every agent in that session: modifying or deleting one is rolled back and fails the phase. New test files are fine. So no fix loop can turn a red suite green by weakening the tests it is judged by. `edit_existing_tests: true` exempts an agent; `frozen_tests: []` turns it off.
 
-Seven starter agents ship in the box: `planner`, `builder`, `scout` (read-only recon), `reviewer`, `documenter`, and the testing pair `test_planner` (read-only) and `tester` (may write only the tests folder you name). No agent *runs* a suite, because running one is a known command and therefore code; the tester writes tests and repairs them.
+Eight starter agents ship in the box: `planner`, `builder`, `scout` (read-only recon), `reviewer`, `documenter`, and the testing trio `test_planner` (read-only), `tester` (may write only the tests folder you name) and `arbiter` (read-only, on a different model from the tester). No agent *runs* a suite, because running one is a known command and therefore code; the tester writes tests and repairs them.
 
 Every agent gets its own model, thinking level, prompts, tools, and harness. That is the core four, and it is the whole surface you tune. Give the planner a frontier model and the builder a cheap fast one. Give the scout subagents. Give the reviewer no ability to write code at all.
 
@@ -361,6 +361,7 @@ uv run adws/adw_*.py "<prompt or path/to/prompt.md>" [--config adws/adw_sssf_con
 | `adw_simple_sdlc` | plan, build, test, review, document | the work is real and its shape is not obvious |
 | `adw_test_plan` | test_planner, code(present) | propose tests for an existing file; writes nothing, stops for your approval |
 | `adw_test_write` | engineer(approve), tester, code(test), bounded triage loop, git(commit) | approve the plan: write the tests, repair wrong tests, report real bugs |
+| `adw_test_fix` | arbiter, then tester(repair) or builder(fix) with the tests frozen, code(test), mutate, 2 commits | the tests found bugs: rule on each one, fix the code, land fix and tests |
 
 With `context7.enabled` (the starter default), every chain that starts with a planner (`adw_plan`, `adw_plan_build`, `adw_plan_build_test`, `adw_plan_build_test_quality`, `adw_simple_sdlc`) first runs a `docs` code phase, which does nothing when the request names no dependency.
 
@@ -372,12 +373,21 @@ Every testing command follows one template: the command, the file to examine, th
 just test-file src/calc.py tests                                 # plan, y/N prompt, write
 just test-plan src/calc.py tests --focus "rounding"              # plan only, prints adw_id
 just test-write a1b2c3d4                                         # approve that plan
+just test-fix a1b2c3d4                                           # bugs found? rule on them, fix the code
 uv run adws/adw_test_plan.py src/calc.py tests                   # the same, without just
 ```
 
 The folder is the tester's whole write permission for the run: anything written outside it is rolled back and fails the phase. A folder that would grant more is refused up front: the repo root, a folder holding the file under test, or one overlapping `adws/`. The file under test is restored and the phase failed if anything changes it. When a test fails, the tester decides who is wrong: a wrong test is repaired, but a test that is right about buggy code is left failing and reported in `context_handoff/suspected_bugs.md`.
 
-Green is not enough to commit. A **mutation check** then breaks the file under test on purpose, one small change at a time (`==` to `!=`, `+` to `-`, `True` to `False`, a number moved by one), and runs the new tests against each broken copy. A break the tests still pass on goes back to the tester, which adds or sharpens a test, or claims the break cannot change behaviour (recorded for you). Only tests that pass and catch every break are committed; otherwise the run exits 1 with `suspected_bugs.md` or `surviving_mutants.md`. The file under test is restored after every mutant, mtime included. The test command comes from `quality.py`, run on just the new test files, and `adw_test_write` refuses to start while it is still the placeholder.
+Green is not enough to commit. A **mutation check** then breaks the file under test on purpose, one small change at a time (`==` to `!=`, `+` to `-`, `True` to `False`, a number moved by one), and runs the new tests against each broken copy. A break the tests still pass on goes back to the tester, which adds or sharpens a test, or claims the break cannot change behaviour (recorded for you). Only tests that pass and catch every break are committed; otherwise the run exits 1 with `suspected_bugs.md` or `surviving_mutants.md`. The file under test is restored after every mutant, mtime included.
+
+**When the tests find bugs**, `just test-fix <adw_id>` (`adw_test_fix.py`) takes it from there. An independent `arbiter` agent, read-only and on a different model from the tester, rules on each suspected bug:
+
+- **confirmed**: the builder fixes the code. The new tests are frozen for it, so the only way to green is a real fix, and the whole suite runs after each attempt (bounded).
+- **test_wrong**: the tester repairs that test; the code is not touched.
+- **unclear**: a product question (404 or 422?). The run stops, `rulings.md` holds the question, and you answer with `--rule "<test>=bug:<what it should do>"` or `--rule "<test>=test:<why>"` and run it again. Settled rulings are kept, so nothing is asked twice.
+
+Green tests are mutation-checked against the fixed code and land as two commits: the fix, then the tests. The test command comes from `quality.py`, run on just the new test files, and `adw_test_write` refuses to start while it is still the placeholder.
 
 `adw_simple_sdlc` lands three commits from three authors. The plan, the code, and the write-up each get their own, and each message is the words of the agent that produced it.
 

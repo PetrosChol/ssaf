@@ -27,17 +27,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import agents, permissions
-from .data_types import (ApprovedPlan, GateReport, Mutant, MutationOutput, MutationResult,
-                         SSSFConfig, TargetSnapshot, TesterOutput, TestPlanOutput, TestRequest)
+from .data_types import (ApprovedPlan, ArbiterOutput, BugRuling, GateReport, Mutant, MutationOutput,
+                         MutationResult, QualityResult, SSSFConfig, TargetSnapshot, TesterOutput,
+                         TestPlanOutput, TestRequest)
 
 REQUEST_FILE = "test_request.json"   # target + tests folder, written by code, not by an agent
 PLAN_FILE = "test_plan.md"
 PLAN_DIGEST = "test_plan.sha256"      # the planner's version, to tell if the engineer edited it
 BUG_REPORT = "suspected_bugs.md"
 MUTATION_REPORT = "surviving_mutants.md"
+RULINGS_FILE = "rulings.json"         # arbiter rulings kept for a re-run, so it is not asked twice
+RULINGS_REPORT = "rulings.md"
+FIX_REPORT = "fix_report.md"
+ARBITER = "arbiter"
+VERDICT_WORDS = {"bug": "confirmed", "confirmed": "confirmed", "test": "test_wrong",
+                 "test_wrong": "test_wrong"}
 PLANNER = "test_planner"
 TESTER = "tester"
 
@@ -316,5 +324,132 @@ def write_mutation_report(run, result: MutationResult, survivors: list[Mutant],
         lines += [f"- `{mutant_id}`: {reason}" for mutant_id, reason in equivalents.items()]
         lines.append("")
     path = Path(run.context_handoff_dir) / MUTATION_REPORT
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+# ── fixing what the tests found (adw_test_fix) ───────────────────────────────
+
+def last_tester(cfg: SSSFConfig, adw_id: str) -> TesterOutput:
+    """The tester's last envelope in session `adw_id`: its test files and suspected bugs."""
+    path = Path(cfg.defaults.data_dir) / "sessions" / adw_id / TESTER / "envelope.json"
+    if not path.is_file():
+        raise SystemExit(f"session {adw_id} has no tests yet ({path}). Write them first:\n"
+                         f"  uv run adws/adw_test_write.py --adw-id {adw_id}")
+    return TesterOutput.model_validate(json.loads(path.read_text(encoding="utf-8-sig")))
+
+
+def parse_rules(args: list[str]) -> list[BugRuling]:
+    """`--rule TEST=bug[:expected behaviour]` or `--rule TEST=test[:why the test is wrong]`.
+
+    The engineer's own rulings. They override the arbiter's and answer its questions.
+    """
+    rulings = []
+    for arg in args:
+        test, sep, rest = arg.partition("=")
+        word, _, text = rest.partition(":")
+        verdict = VERDICT_WORDS.get(word.strip().lower())
+        if not (sep and test.strip() and verdict):
+            raise SystemExit(f"--rule {arg!r}: expected TEST=bug[:expected behaviour] or "
+                             f"TEST=test[:why the test is wrong]")
+        rulings.append(BugRuling(test=test.strip(), verdict=verdict, by="engineer",
+                                 reasoning=text.strip() or "the engineer's ruling",
+                                 expected=text.strip() if verdict == "confirmed" else ""))
+    return rulings
+
+
+def saved_rulings(run) -> dict[str, BugRuling]:
+    """The arbiter's settled rulings from an earlier run of this session. Questions are not kept."""
+    path = Path(run.context_handoff_dir) / RULINGS_FILE
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    rulings = [BugRuling.model_validate(r) for r in data]
+    return {r.test: r for r in rulings if r.verdict != "unclear"}
+
+
+def save_rulings(run, rulings: list[BugRuling]) -> Path:
+    """rulings.json for the next run, rulings.md for the engineer."""
+    handoff = Path(run.context_handoff_dir)
+    (handoff / RULINGS_FILE).write_text(
+        json.dumps([r.model_dump() for r in rulings], indent=2), encoding="utf-8")
+    words = {"confirmed": "BUG — fix the code", "test_wrong": "TEST WRONG — fix the test",
+             "unclear": "QUESTION FOR YOU"}
+    lines = [f"# Rulings on the suspected bugs — session `{run.adw_id}`", ""]
+    for r in rulings:
+        lines += [f"## `{r.test}`", "", f"- **Ruling:** {words[r.verdict]} (by the {r.by})",
+                  f"- **Why:** {r.reasoning}"]
+        if r.expected:
+            lines.append(f"- **The fix must:** {r.expected}")
+        if r.question:
+            lines += [f"- **Question:** {r.question}", f"- **Answer with:** "
+                      f"`--rule \"{r.test}=bug:<what it should do>\"` or `--rule \"{r.test}=test:<why>\"`"]
+        lines.append("")
+    path = handoff / RULINGS_REPORT
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def rulings_cover(bug_tests: list[str]):
+    """Gate factory: exactly one complete ruling for every suspected bug sent."""
+    def gate(envelope: ArbiterOutput, run) -> GateReport:
+        report = GateReport()
+        by_test: dict[str, list[BugRuling]] = {}
+        for r in envelope.rulings:
+            by_test.setdefault(r.test, []).append(r)
+        for test in bug_tests:
+            found = by_test.get(test, [])
+            if len(found) != 1:
+                report.check(test, False, "no ruling" if not found else f"{len(found)} rulings; give one")
+                continue
+            r = found[0]
+            missing = ("reasoning" if not r.reasoning.strip() else
+                       "expected" if r.verdict == "confirmed" and not r.expected.strip() else
+                       "question" if r.verdict == "unclear" and not r.question.strip() else "")
+            report.check(test, not missing, f"{r.verdict}" if not missing
+                         else f"a {r.verdict} ruling needs `{missing}`")
+        for test in by_test:
+            if test not in bug_tests:
+                report.check(test, False, "ruled on a test that was not sent")
+        return report
+    gate.__name__ = "rulings_cover"
+    return gate
+
+
+def repairs_made(envelope: TesterOutput, run) -> GateReport:
+    """A tester sent rulings of `test_wrong` must actually change a test."""
+    return GateReport().check("repair", bool(envelope.changed_files),
+                              f"{len(envelope.changed_files)} file(s) repaired" if envelope.changed_files
+                              else "the arbiter ruled these tests wrong, but no test was changed")
+
+
+@contextmanager
+def frozen_during(run, paths: list[str]):
+    """Freeze `paths` too, for as long as the block runs: the builder may not edit the yardstick."""
+    added = set(paths) - set(run.frozen_tests)
+    run.frozen_tests |= added
+    try:
+        yield
+    finally:
+        run.frozen_tests -= added
+
+
+def fix_request(target: str, test_files: list[str], confirmed: list[BugRuling]) -> str:
+    """What the builder is asked: fix these bugs in the code, the tests are right and frozen."""
+    bugs = "\n".join(f"- `{r.test}`: {r.expected} ({r.reasoning})" for r in confirmed)
+    return (f"Fix the code so these confirmed bugs are gone. They were found by tests written for "
+            f"`{target}`; the bug may live in that file or in code it calls.\n\n{bugs}\n\n"
+            f"The tests in {', '.join(f'`{t}`' for t in test_files)} are correct and frozen: you cannot "
+            f"change them. Make the smallest change that makes them pass without breaking any other "
+            f"test in the suite.")
+
+
+def write_fix_report(run, rulings: list[BugRuling], result: QualityResult | None, note: str) -> Path:
+    """Why adw_test_fix committed nothing: the rulings, and what still fails."""
+    lines = [f"# Fix not landed — session `{run.adw_id}`", "", note, "",
+             f"Rulings: `{RULINGS_REPORT}`.", ""]
+    if result is not None and result.failures:
+        lines += ["## Still failing", ""] + [f"```\n{f}\n```" for f in result.failures] + [""]
+    path = Path(run.context_handoff_dir) / FIX_REPORT
     path.write_text("\n".join(lines), encoding="utf-8")
     return path

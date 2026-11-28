@@ -182,6 +182,26 @@ class TesterOutput(EnvelopeBase):
     commit_message: str = ""        # subject for committing the tests
 
 
+Verdict = Literal["confirmed", "test_wrong", "unclear"]
+
+
+class BugRuling(BaseModel):
+    """An independent ruling on one suspected bug: who is wrong, the code or the test?"""
+
+    test: str                       # the SuspectedBug.test it rules on
+    verdict: Verdict                # confirmed: fix the code · test_wrong: fix the test · unclear: ask
+    reasoning: str = ""             # why, with file:line or the spec it rests on
+    expected: str = ""              # confirmed: the behaviour the fix must produce
+    question: str = ""              # unclear: the one question the engineer must answer
+    by: Literal["arbiter", "engineer"] = "arbiter"
+
+
+class ArbiterOutput(EnvelopeBase):
+    """The arbiter's rulings, one per suspected bug it was sent."""
+
+    rulings: list[BugRuling] = Field(default_factory=list)
+
+
 class Mutant(BaseModel):
     """One deliberate break in the file under test, and whether the tests noticed."""
 

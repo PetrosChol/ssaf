@@ -73,6 +73,10 @@ class Snapshot(dict):
     """
 
     head: str = ""
+    # The bytes of every frozen test that was already uncommitted when the
+    # snapshot was taken (None: absent). Git can restore a clean frozen test;
+    # only these can bring back a dirty one an agent changed.
+    contents: dict
 
 
 def fingerprint(path: Path) -> str:
@@ -113,6 +117,9 @@ def snapshot(run, base: str = "") -> Snapshot:
     for path in paths:
         if path:
             shot[path] = fingerprint(root / path)
+    frozen = set(getattr(run, "frozen_tests", ()) or ())
+    shot.contents = {p: ((root / p).read_bytes() if (root / p).is_file() else None)
+                     for p in shot if p in frozen}
     return shot
 
 
@@ -219,6 +226,17 @@ def _roll_back(run, path: str, before: dict[str, str], after: dict[str, str]) ->
     the index as well as the working tree, so a change the agent staged (or a
     new file it `git add`ed) is undone too, not just reported as undone.
     """
+    kept = getattr(before, "contents", {})
+    if path in before and path in kept:
+        # A frozen test the operator (or an earlier phase) left uncommitted:
+        # the snapshot holds its bytes, so put exactly those back.
+        target = Path(run.repo_root) / path
+        if kept[path] is None:
+            target.unlink(missing_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(kept[path])
+        return "restored"
     if path in before:
         # Already dirty beforehand. If it is gone from the diff now, the agent
         # reverted an engineer's uncommitted work and the content is not ours

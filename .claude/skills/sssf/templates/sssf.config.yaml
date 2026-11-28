@@ -191,6 +191,26 @@ agents:
       - bash
       - write
 
+  - name: arbiter
+    # A second opinion is only worth having if it is not the same opinion: give
+    # the arbiter a different model from the tester (the tester runs on the
+    # roster default), so the two do not share the same blind spots.
+    model: openai/gpt-5.6-terra
+    thinking: high
+    color: "#f59e0b"
+    purpose: Rule independently on each suspected bug — is the code wrong, the test wrong, or is it a question for the engineer; change nothing.
+    prompt_engineering:
+      system: adws/adw_data/prompt_engineering/arbiter/system.md
+      user: adws/adw_data/prompt_engineering/arbiter/user.md
+    writes: []                     # a judge that cannot edit cannot quietly settle the case itself
+    tools:
+      - read
+      - grep
+      - find
+      - ls
+      - bash
+      - write
+
   - name: tester
     color: "#2dd4bf"
     purpose: Write the approved tests; repair a failing test only when the test is wrong, and report the code's bugs instead of hiding them.

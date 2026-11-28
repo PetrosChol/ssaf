@@ -125,3 +125,14 @@ def test_the_test_plan_may_not_target_an_existing_test(tmp_path):
     assert "frozen" in " ".join(testing.plan_complete(plan, run).violations)
     plan = plan.model_copy(update={"test_files": ["tests/test_calc_more.py"]})
     assert testing.plan_complete(plan, run).passed
+
+
+@pytest.mark.fake_claude
+def test_an_uncommitted_existing_test_is_restored_byte_for_byte(tmp_path):
+    """Git cannot restore what was never committed; the snapshot's own copy does."""
+    root = _stamp(tmp_path)
+    draft = "def test_draft():\n    assert 2 * 2 == 4\n"
+    (root / "tests" / "test_draft.py").write_text(draft, encoding="utf-8")   # the engineer's, uncommitted
+    result = _builder_writes(root, "tests/test_draft.py", "frz00005")
+    assert result.returncode != 0 and "restored" in result.stdout + result.stderr
+    assert (root / "tests" / "test_draft.py").read_text(encoding="utf-8") == draft
