@@ -52,21 +52,21 @@ def repo(tmp_path):
     subprocess.run([sys.executable, str(SKILL / "scripts" / "install.py")], cwd=root,
                    check=True, capture_output=True)
     config_path = root / "adws" / "adw_sssf_config" / "sssf.config.yaml"
-    config = yaml.safe_load(config_path.read_text())
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     for agent in config["agents"]:
         if agent["name"] in ("test_planner", "tester"):
             agent.update(coding_agent="claude_code", model="anthropic/haiku", harness_engineering=[])
-    config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     quality_py = root / "adws" / "adw_modules" / "quality.py"
-    source = quality_py.read_text()
+    source = quality_py.read_text(encoding="utf-8")
     placeholder = 'argv=_placeholder("test"),'
     assert placeholder in source
     # -B: a repair can rewrite a test with the same size in the same second, and
     # pytest's rewritten-bytecode cache is keyed on exactly that.
     argv = [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
-    quality_py.write_text(source.replace(placeholder, f"argv={argv!r},"))
+    quality_py.write_text(source.replace(placeholder, f"argv={argv!r},"), encoding="utf-8")
     (root / "src").mkdir()
-    (root / "src" / "calc.py").write_text(CALC.format(body=CORRECT))
+    (root / "src" / "calc.py").write_text(CALC.format(body=CORRECT), encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "init")
     return root
@@ -107,6 +107,7 @@ def _handoff(root: Path, adw_id: str) -> Path:
 
 # ── end to end ───────────────────────────────────────────────────────────────
 
+@pytest.mark.fake_claude
 def test_plan_changes_nothing_and_stops_for_approval(repo):
     result = _plan(repo, "green", "plan0001")
     assert (_handoff(repo, "plan0001") / "test_plan.md").is_file()
@@ -115,6 +116,7 @@ def test_plan_changes_nothing_and_stops_for_approval(repo):
     assert [name for name, _ in _phases(repo, "plan0001")] == ["request", "plan", "present"]
 
 
+@pytest.mark.fake_claude
 def test_a_wrong_test_is_repaired_and_the_tests_are_committed(repo):
     _plan(repo, "broken_test", "fix00001")
     head = _git(repo, "rev-parse", "HEAD").strip()
@@ -124,9 +126,10 @@ def test_a_wrong_test_is_repaired_and_the_tests_are_committed(repo):
         "approve", "write", "test_1", "triage_1", "test_2", "commit"]
     committed = _git(repo, "diff", "--name-only", head, "HEAD").split()
     assert committed == ["tests/test_calc.py"]                     # tests only, never the code
-    assert (repo / "src" / "calc.py").read_text() == CALC.format(body=CORRECT)
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=CORRECT)
 
 
+@pytest.mark.fake_claude
 def test_any_folder_the_engineer_names_is_where_the_tests_land(repo):
     """Not one of the config's test globs — the named folder is the permission."""
     _plan(repo, "green", "qa000001", folder="qa/checks")
@@ -136,6 +139,7 @@ def test_any_folder_the_engineer_names_is_where_the_tests_land(repo):
     assert _git(repo, "diff", "--name-only", head, "HEAD").split() == ["qa/checks/test_calc.py"]
 
 
+@pytest.mark.fake_claude
 def test_a_test_file_outside_the_folder_is_rolled_back(repo):
     """test_stray.py matches the config's globs, but it is not in the named folder."""
     _plan(repo, "stray", "stray001")
@@ -145,8 +149,9 @@ def test_a_test_file_outside_the_folder_is_rolled_back(repo):
     assert not (repo / "test_stray.py").exists()
 
 
+@pytest.mark.fake_claude
 def test_a_real_bug_is_reported_not_hidden(repo):
-    (repo / "src" / "calc.py").write_text(CALC.format(body=BUGGY))
+    (repo / "src" / "calc.py").write_text(CALC.format(body=BUGGY), encoding="utf-8")
     _git(repo, "commit", "-qam", "introduce a bug")
     _plan(repo, "bug", "bug00001")
     head = _git(repo, "rev-parse", "HEAD").strip()
@@ -155,25 +160,27 @@ def test_a_real_bug_is_reported_not_hidden(repo):
     assert result.returncode == 1
     assert [name for name, _ in _phases(repo, "bug00001")][3:] == [
         "approve", "write", "test_1", "triage_1", "report"]       # stopped: triage changed nothing
-    report = (_handoff(repo, "bug00001") / "suspected_bugs.md").read_text()
+    report = (_handoff(repo, "bug00001") / "suspected_bugs.md").read_text(encoding="utf-8")
     assert "test_divide_by_zero_raises" in report and "src/calc.py:6" in report
     assert _git(repo, "rev-parse", "HEAD").strip() == head          # red is never committed
-    assert "pytest.raises(ZeroDivisionError)" in (repo / "tests" / "test_calc.py").read_text()
-    assert (repo / "src" / "calc.py").read_text() == CALC.format(body=BUGGY)
+    assert "pytest.raises(ZeroDivisionError)" in (repo / "tests" / "test_calc.py").read_text(encoding="utf-8")
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=BUGGY)
     assert _db(repo).execute("select status from sessions where adw_id='bug00001'"
                              ).fetchone() == ("fail",)
 
 
+@pytest.mark.fake_claude
 def test_editing_the_code_under_test_is_rolled_back_and_fails(repo):
     _plan(repo, "touch_source", "touch001")
     result = _write(repo, "touch_source", "touch001")
     assert result.returncode != 0
     assert ("write", "fail") in _phases(repo, "touch001")
-    assert (repo / "src" / "calc.py").read_text() == CALC.format(body=CORRECT)
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=CORRECT)
 
 
+@pytest.mark.fake_claude
 def test_a_triage_that_neither_repairs_nor_reports_fails_its_gate(repo):
-    (repo / "src" / "calc.py").write_text(CALC.format(body=BUGGY))
+    (repo / "src" / "calc.py").write_text(CALC.format(body=BUGGY), encoding="utf-8")
     _git(repo, "commit", "-qam", "introduce a bug")
     _plan(repo, "weaken", "gate0001")
     result = _write(repo, "weaken", "gate0001")
@@ -182,10 +189,11 @@ def test_a_triage_that_neither_repairs_nor_reports_fails_its_gate(repo):
     assert "neither repaired a test nor reported" in result.stdout + result.stderr
 
 
+@pytest.mark.fake_claude
 def test_the_engineers_edit_to_the_plan_is_recorded(repo):
     _plan(repo, "green", "edit0001")
     plan = _handoff(repo, "edit0001") / "test_plan.md"
-    plan.write_text(plan.read_text() + "\n- also test add(-1, 1)\n")
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n- also test add(-1, 1)\n")
     result = _write(repo, "green", "edit0001")
     assert result.returncode == 0, result.stdout + result.stderr
     payloads = [json.loads(p) for (p,) in _db(repo).execute(
@@ -193,16 +201,18 @@ def test_the_engineers_edit_to_the_plan_is_recorded(repo):
     assert any(p.get("edited_by_engineer") is True for p in payloads)
 
 
+@pytest.mark.fake_claude
 def test_write_without_a_plan_starts_nothing(repo):
     result = _write(repo, "green", "nope0001")
     assert result.returncode != 0 and "has no test plan" in result.stderr
     assert not (repo / "adws" / "adw_data" / "sessions" / "nope0001").exists()
 
 
+@pytest.mark.fake_claude
 def test_write_refuses_the_placeholder_test_command(repo):
     _plan(repo, "green", "hold0001")
     quality_py = repo / "adws" / "adw_modules" / "quality.py"
-    quality_py.write_text((SKILL / "templates" / "adws" / "adw_modules" / "quality.py").read_text())
+    quality_py.write_text((SKILL / "templates" / "adws" / "adw_modules" / "quality.py").read_text(encoding="utf-8"))
     result = _write(repo, "green", "hold0001")
     assert result.returncode != 0 and "placeholder" in result.stderr
     assert not (repo / "tests").exists()
@@ -229,7 +239,7 @@ def test_the_tester_cannot_write_the_factory_or_source():
 
 
 def test_the_plan_gate_checks_cases_and_the_tests_folder(tmp_path):
-    (tmp_path / "test_plan.md").write_text("# plan\n")
+    (tmp_path / "test_plan.md").write_text("# plan\n", encoding="utf-8")
     run = SimpleNamespace(cfg=_stamped_config(), context_handoff_dir=tmp_path)
     testing.record_request(run, TestRequest(target="src/calc.py", tests_dir="tests"))
     good = TestPlanOutput(status="success", test_files=["tests/test_calc.py"], cases=[
@@ -243,7 +253,7 @@ def test_the_plan_gate_checks_cases_and_the_tests_folder(tmp_path):
 
 def test_target_path_is_repo_relative_and_must_exist(tmp_path):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "calc.py").write_text("x = 1\n")
+    (tmp_path / "src" / "calc.py").write_text("x = 1\n", encoding="utf-8")
     assert testing.target_path("src/calc.py", tmp_path) == "src/calc.py"
     assert testing.target_path(str(tmp_path / "src" / "calc.py"), tmp_path) == "src/calc.py"
     with pytest.raises(SystemExit, match="not a file"):
@@ -259,14 +269,14 @@ def test_the_target_guard_restores_a_file_even_on_a_test_path(tmp_path):
     """A helper under tests/ is writable by the tester's globs, but never when it is the target."""
     (tmp_path / "tests").mkdir()
     helper = tmp_path / "tests" / "helpers.py"
-    helper.write_text("ORIGINAL = True\n")
+    helper.write_text("ORIGINAL = True\n", encoding="utf-8")
     run = SimpleNamespace(repo_root=tmp_path)
     snap = testing.snapshot_target(run, "tests/helpers.py")
     testing.guard_target(run, snap)                                  # untouched: no-op
-    helper.write_text("ORIGINAL = False\n")
+    helper.write_text("ORIGINAL = False\n", encoding="utf-8")
     with pytest.raises(permissions.PermissionBreach, match="file under test"):
         testing.guard_target(run, snap)
-    assert helper.read_text() == "ORIGINAL = True\n"
+    assert helper.read_text(encoding="utf-8") == "ORIGINAL = True\n"
 
 
 @pytest.mark.parametrize("folder, why", [
@@ -279,7 +289,7 @@ def test_the_target_guard_restores_a_file_even_on_a_test_path(tmp_path):
 ])
 def test_a_tests_folder_that_would_grant_more_than_tests_is_refused(tmp_path, folder, why):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "calc.py").write_text("x = 1\n")
+    (tmp_path / "src" / "calc.py").write_text("x = 1\n", encoding="utf-8")
     with pytest.raises(SystemExit, match=why):
         testing.tests_dir_path(folder, "src/calc.py", _stamped_config(), tmp_path)
 

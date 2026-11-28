@@ -248,6 +248,7 @@ def _scores(repo: Path, adw_id: str) -> list[tuple]:
                       " FROM phase_scores WHERE adw_id=?", (adw_id,)).fetchall()
 
 
+@pytest.mark.fake_claude
 def test_every_run_is_scored_and_carries_its_prompt_version(stamped_repo):
     prompt_dir = stamped_repo / "adws" / "adw_data" / "prompt_engineering" / "scout"
     expected = prompts.fingerprint(prompt_dir / "system.md", prompt_dir / "user.md")
@@ -268,6 +269,7 @@ def test_every_run_is_scored_and_carries_its_prompt_version(stamped_repo):
     assert edited_hash == prompts.fingerprint(system, prompt_dir / "user.md") != expected
 
 
+@pytest.mark.fake_claude
 def test_a_failed_run_is_scored_with_what_it_spent(stamped_repo):
     result = _adw(stamped_repo, "look around", "--agent", "scout", "--adw-id", "eff00003",
                   FAKE_CLAUDE_BAD_JSON="1")
