@@ -47,6 +47,28 @@ defaults:
     - adws/adw_sssf_config/
     - adws/adw_*.py
     - adws/conftest.py             # keeps pytest out of adws/; it grades the test phase
+  # What a test file looks like. Every test that already exists when a session
+  # starts is FROZEN for that session: no agent may modify or delete it, so no
+  # fix loop can turn a red suite green by weakening the tests it is judged by.
+  # New test files are fine. An agent with `edit_existing_tests: true` is
+  # exempt; [] here turns freezing off. Enforced in adw_modules/permissions.py.
+  frozen_tests:
+    - tests/
+    - test/
+    - __tests__/
+    - spec/
+    - "**/tests/**"
+    - "**/__tests__/**"
+    - "test_*.py"
+    - "**/test_*.py"
+    - conftest.py
+    - "**/conftest.py"
+    - "*.test.*"
+    - "**/*.test.*"
+    - "*.spec.*"
+    - "**/*.spec.*"
+    - "*_test.go"
+    - "**/*_test.go"
   data_dir: adws/adw_data          # runtime home: {data_dir}/sessions/{adw_id}/{agent_name}/
   # Ceiling on ONE send to an agent, in seconds (a retry or correction is a new
   # send). Past it the agent and everything it started are killed and the phase

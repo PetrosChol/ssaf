@@ -179,6 +179,8 @@ agents:
       - specs/
 ```
 
+**Existing tests are frozen.** Every test that exists when a session starts (`defaults.frozen_tests` says what a test looks like) is off-limits to every agent in that session: modifying or deleting one is rolled back and fails the phase. New test files are fine. So no fix loop can turn a red suite green by weakening the tests it is judged by. `edit_existing_tests: true` exempts an agent; `frozen_tests: []` turns it off.
+
 Seven starter agents ship in the box: `planner`, `builder`, `scout` (read-only recon), `reviewer`, `documenter`, and the testing pair `test_planner` (read-only) and `tester` (may write only the tests folder you name). No agent *runs* a suite, because running one is a known command and therefore code; the tester writes tests and repairs them.
 
 Every agent gets its own model, thinking level, prompts, tools, and harness. That is the core four, and it is the whole surface you tune. Give the planner a frontier model and the builder a cheap fast one. Give the scout subagents. Give the reviewer no ability to write code at all.
@@ -373,7 +375,9 @@ just test-write a1b2c3d4                                         # approve that 
 uv run adws/adw_test_plan.py src/calc.py tests                   # the same, without just
 ```
 
-The folder is the tester's whole write permission for the run: anything written outside it is rolled back and fails the phase. A folder that would grant more is refused up front: the repo root, a folder holding the file under test, or one overlapping `adws/`. The file under test is restored and the phase failed if anything changes it. When a test fails, the tester decides who is wrong: a wrong test is repaired, but a test that is right about buggy code is left failing and reported in `context_handoff/suspected_bugs.md`. A green suite is committed. A red one is not, and the run exits 1 with the bug count. The test command comes from `quality.py`, run on just the new test files, and `adw_test_write` refuses to start while it is still the placeholder.
+The folder is the tester's whole write permission for the run: anything written outside it is rolled back and fails the phase. A folder that would grant more is refused up front: the repo root, a folder holding the file under test, or one overlapping `adws/`. The file under test is restored and the phase failed if anything changes it. When a test fails, the tester decides who is wrong: a wrong test is repaired, but a test that is right about buggy code is left failing and reported in `context_handoff/suspected_bugs.md`.
+
+Green is not enough to commit. A **mutation check** then breaks the file under test on purpose, one small change at a time (`==` to `!=`, `+` to `-`, `True` to `False`, a number moved by one), and runs the new tests against each broken copy. A break the tests still pass on goes back to the tester, which adds or sharpens a test, or claims the break cannot change behaviour (recorded for you). Only tests that pass and catch every break are committed; otherwise the run exits 1 with `suspected_bugs.md` or `surviving_mutants.md`. The file under test is restored after every mutant, mtime included. The test command comes from `quality.py`, run on just the new test files, and `adw_test_write` refuses to start while it is still the placeholder.
 
 `adw_simple_sdlc` lands three commits from three authors. The plan, the code, and the write-up each get their own, and each message is the words of the agent that produced it.
 

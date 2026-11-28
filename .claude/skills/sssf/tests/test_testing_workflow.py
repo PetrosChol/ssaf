@@ -21,7 +21,7 @@ SKILL = Path(__file__).resolve().parent.parent
 FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_tester.py"
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import agents, permissions, quality, testing  # noqa: E402
+from adw_modules import agents, mutation, permissions, quality, testing  # noqa: E402
 from adw_modules.data_types import PlannedCase, TestPlanOutput, TestRequest  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -123,7 +123,7 @@ def test_a_wrong_test_is_repaired_and_the_tests_are_committed(repo):
     result = _write(repo, "broken_test", "fix00001")
     assert result.returncode == 0, result.stdout + result.stderr
     assert [name for name, _ in _phases(repo, "fix00001")][3:] == [
-        "approve", "write", "test_1", "triage_1", "test_2", "commit"]
+        "approve", "write", "test_1", "triage_1", "test_2", "mutate_1", "commit"]
     committed = _git(repo, "diff", "--name-only", head, "HEAD").split()
     assert committed == ["tests/test_calc.py"]                     # tests only, never the code
     assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=CORRECT)
@@ -303,3 +303,83 @@ def test_a_tests_folder_may_be_new_and_nested(tmp_path):
     assert permissions.permitted("qa/unit/test_calc.py", tester, cfg)
     assert not permissions.permitted("tests/test_calc.py", tester, cfg)
     assert not permissions.permitted("test_calc.py", tester, cfg)
+
+
+# ── mutation: tests must fail when the code is broken ───────────────────────
+
+def _mtime(root: Path) -> int:
+    return (root / "src" / "calc.py").stat().st_mtime_ns
+
+
+@pytest.mark.fake_claude
+def test_strong_tests_catch_every_mutant_and_the_file_is_left_exactly_as_it_was(repo):
+    _plan(repo, "green", "mut00001")
+    before = _mtime(repo)
+    result = _write(repo, "green", "mut00001")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [n for n, _ in _phases(repo, "mut00001")][3:] == [
+        "approve", "write", "test_1", "mutate_1", "commit"]
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=CORRECT)
+    assert _mtime(repo) == before                        # caches keyed on mtime stay valid
+    assert _git(repo, "status", "--porcelain", "src") == ""
+    logs = list((_handoff(repo, "mut00001") / "quality").glob("*_mutant_*/command.log"))
+    assert len(logs) == 2                                # `+` in add, `/` in divide
+
+
+@pytest.mark.fake_claude
+def test_a_weak_test_is_sent_back_and_strengthened_before_it_is_committed(repo):
+    _plan(repo, "weak", "weak0001")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    result = _write(repo, "weak", "weak0001")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [n for n, _ in _phases(repo, "weak0001")][3:] == [
+        "approve", "write", "test_1", "mutate_1", "strengthen_1", "test_2", "mutate_2", "commit"]
+    committed = _git(repo, "show", "HEAD:tests/test_calc.py")
+    assert "add(2, 2) == 4" in committed and head != _git(repo, "rev-parse", "HEAD").strip()
+
+
+@pytest.mark.fake_claude
+def test_an_equivalence_claim_is_accepted_and_recorded(repo):
+    _plan(repo, "equivalent", "equi0001")
+    result = _write(repo, "equivalent", "equi0001")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [n for n, _ in _phases(repo, "equi0001")][-2:] == ["strengthen_1", "commit"]
+    payloads = [json.loads(p) for (p,) in _db(repo).execute(
+        "select payload_json from events where adw_id='equi0001' and type='log' and name='commit'")]
+    assert any("L2:C14 + -> -" in str(p.get("equivalent")) for p in payloads)
+
+
+@pytest.mark.fake_claude
+def test_tests_that_never_catch_the_break_are_not_committed(repo):
+    _plan(repo, "stubborn", "stub0001")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    result = _write(repo, "stubborn", "stub0001")
+    assert result.returncode == 1
+    phases = [n for n, _ in _phases(repo, "stub0001")]
+    assert phases[-2:] == ["mutate_3", "report"] and "strengthen_3" not in phases
+    report = (_handoff(repo, "stub0001") / "surviving_mutants.md").read_text(encoding="utf-8")
+    assert "L2:C14 + -> -" in report and "+     return a - b" in report
+    assert _git(repo, "rev-parse", "HEAD").strip() == head
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == CALC.format(body=CORRECT)
+
+
+def test_python_mutants_skip_strings_comments_and_breaks_that_do_not_parse():
+    source = ('def f(a, *args, b=2):\n'
+              '    """a == b is documented, not code"""\n'
+              '    # x < y in a comment\n'
+              '    return a == b and True\n')
+    found = {(row, old, new) for row, _, old, new in mutation.candidates("m.py", source)}
+    assert found == {(1, "2", "3"), (4, "==", "!="), (4, "and", "or"), (4, "True", "False")}
+
+
+def test_other_languages_get_spaced_operators_and_booleans():
+    source = ('// a == b in a comment\n'
+              'const ok = a === b && flag !== true;\n'
+              'const s = "x < y";\n')
+    found = {(row, old) for row, _, old, _ in mutation.candidates("m.ts", source)}
+    assert found == {(2, "==="), (2, "&&"), (2, "!=="), (2, "true")}
+
+
+def test_mutants_are_spread_over_the_file_not_taken_from_the_top():
+    assert mutation._spread(list(range(100)), 4) == [0, 25, 50, 75]
+    assert mutation._spread([1, 2], 20) == [1, 2]
