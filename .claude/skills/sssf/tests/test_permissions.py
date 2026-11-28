@@ -163,7 +163,8 @@ def test_staged_edit_and_deletion_are_rolled_back(repo):
 
 def test_session_runtime_is_always_writable(repo):
     run = _run(repo)
-    _sh(repo, "rm .gitignore && git commit -qam unignore")     # not hanging on .gitignore
+    (repo / ".gitignore").unlink()                             # not hanging on .gitignore
+    _sh(repo, "git commit -qam unignore")
     before = permissions.snapshot(run)
     handoff = repo / "adws" / "adw_data" / "sessions" / "x" / "context_handoff"
     handoff.mkdir(parents=True)
