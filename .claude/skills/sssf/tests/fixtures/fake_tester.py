@@ -10,6 +10,9 @@ real agent would, and answers with the Report JSON. FAKE_TESTER_SCENARIO steers 
     touch_source  "fixes" things by editing the file under test (must be refused)
     weaken        triage reports nothing and changes nothing (must fail the gate)
     stray         also writes a test file outside the tests folder (must be refused)
+    weak          writes a test that passes on broken code; strengthening fixes it
+    equivalent    writes the weak test; strengthening calls every survivor equivalent
+    stubborn      writes the weak test and "strengthens" it by rewriting it unchanged
 
 The file under test is always src/calc.py; the tests go in <folder>/test_calc.py,
 where <folder> is the tests folder the prompt names.
@@ -34,13 +37,16 @@ from src.calc import add, divide
 
 
 def test_add_two_numbers():
-    assert add(2, 2) == {expected}
+    assert {assertion}
 
 
 def test_divide_by_zero_raises():
     with pytest.raises(ZeroDivisionError):
         divide(1, 0)
 '''
+
+
+WEAK = GOOD.format(assertion="isinstance(add(2, 2), int)")      # true for a + b AND a - b
 
 
 def emit(event: dict) -> None:
@@ -85,7 +91,9 @@ def tester(base: dict, **fields) -> dict:
 def write() -> dict:
     Path(FOLDER).mkdir(parents=True, exist_ok=True)
     expected = 5 if scenario == "broken_test" else 4
-    Path(TEST_FILE).write_text(GOOD.format(expected=expected), encoding="utf-8")
+    Path(TEST_FILE).write_text(WEAK if scenario in ("weak", "equivalent", "stubborn")
+                               else GOOD.format(assertion=f"add(2, 2) == {expected}"),
+                               encoding="utf-8")
     if scenario == "stray":
         Path("test_stray.py").write_text("def test_stray():\n    pass\n", encoding="utf-8")
     if scenario == "touch_source":
@@ -93,9 +101,18 @@ def write() -> dict:
     return tester({}, changed_files=[TEST_FILE])
 
 
+def strengthen(previous: dict) -> dict:
+    ids = [m["id"] for m in previous["survivors"]]
+    if scenario == "equivalent":
+        return tester({}, equivalent_mutants=[{"id": i, "reason": "fake says so"} for i in ids])
+    content = WEAK if scenario == "stubborn" else GOOD.format(assertion="add(2, 2) == 4")
+    Path(TEST_FILE).write_text(content, encoding="utf-8")
+    return tester({}, changed_files=[TEST_FILE])
+
+
 def triage() -> dict:
     if scenario == "broken_test":
-        Path(TEST_FILE).write_text(GOOD.format(expected=4), encoding="utf-8")
+        Path(TEST_FILE).write_text(GOOD.format(assertion="add(2, 2) == 4"), encoding="utf-8")
         return tester({}, changed_files=[TEST_FILE],
                       fixed=["test_add_two_numbers expected 5 for add(2, 2); it is 4"])
     if scenario == "bug":
@@ -111,7 +128,10 @@ if "# Test Plan Task" in prompt:
     answer = plan()
 elif "# Test Task" in prompt:
     previous = prompt.split("### previous_envelope", 1)[1].split("### context_handoff_dir", 1)[0]
-    answer = triage() if '"passed": false' in previous else write()
+    if '"survivors"' in previous:
+        answer = strengthen(json.loads(previous.strip()))
+    else:
+        answer = triage() if '"passed": false' in previous else write()
 else:                                           # a gate correction: change nothing, repeat
     answer = tester({})
 

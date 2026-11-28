@@ -29,9 +29,18 @@ A breach is NOT a gate violation. Gates are for work an agent can be asked to
 redo; a breach cannot be corrected by re-prompting, because the write already
 happened. It aborts the phase and names every offending path.
 
-Two keys drive it, both in sssf.config.yaml:
+Three keys drive it, all in sssf.config.yaml:
     defaults.protected_files   paths no agent may touch unless it names them itself
     agents[].writes      None = unrestricted · [] = read-only · [...] = only these
+    defaults.frozen_tests      what a test looks like; every test that existed when
+                               the session began is frozen for it (see below)
+
+Frozen tests close the loophole every fix loop has: an agent that may edit the
+tests it is judged by can turn a red suite green by weakening an assertion or
+deleting the case that fails. New test files are fine; the tests that predate
+the session are the yardstick, and the yardstick does not move. An agent with
+`edit_existing_tests: true` is exempt, and an engineer who wants a test changed
+changes it.
 """
 
 from __future__ import annotations
@@ -174,6 +183,22 @@ def permitted(path: str, agent: AgentConfig, cfg: SSSFConfig) -> bool:
     return agent.writes is None          # None = unrestricted, [] = no repo writes
 
 
+def is_test_path(path: str, cfg: SSSFConfig) -> bool:
+    return any(_matches(path, p) for p in cfg.defaults.frozen_tests)
+
+
+def existing_tests(run) -> set[str]:
+    """Tracked and untracked (not ignored) files that look like tests, right now."""
+    if not run.cfg.defaults.frozen_tests:
+        return set()
+    listed = _git(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], run.repo_root)
+    return {p for p in listed.split("\0") if p and is_test_path(p, run.cfg)}
+
+
+def frozen_for(run, agent: AgentConfig) -> set[str]:
+    return set() if agent.edit_existing_tests else set(getattr(run, "frozen_tests", ()) or ())
+
+
 def _in_commit(run, commit: str, path: str) -> bool:
     if not commit:
         return False
@@ -229,7 +254,8 @@ def enforce(run, phase, agent: AgentConfig, before: dict[str, str]) -> list[str]
     head = getattr(before, "head", "")
     after = snapshot(run, base=head)
     touched = changed_paths(before, after)
-    breaches = [p for p in touched if not permitted(p, agent, run.cfg)]
+    frozen = frozen_for(run, agent)
+    breaches = [p for p in touched if not permitted(p, agent, run.cfg) or p in frozen]
     if not breaches:
         return touched
 
@@ -237,7 +263,12 @@ def enforce(run, phase, agent: AgentConfig, before: dict[str, str]) -> list[str]
     scope = ("read-only" if agent.writes == []
              else f"limited to {agent.writes}" if agent.writes
              else f"barred from {run.cfg.defaults.protected_files}")
-    detail = "\n".join(f"  - {p} — {outcome}" for p, outcome in outcomes.items())
+    detail = "\n".join(f"  - {p}{' [existing test, frozen]' if p in frozen else ''} — {outcome}"
+                       for p, outcome in outcomes.items())
+    if any(p in frozen for p in breaches):
+        detail += ("\n  Tests that existed before this session are frozen: add new test files, "
+                   "never modify or delete the ones the work is measured by. If one truly must "
+                   "change, the engineer changes it.")
     now = _git(["rev-parse", "--verify", "--quiet", "HEAD"], run.repo_root).strip()
     if now != head:
         # The working tree is restored; history is not ours to rewrite.

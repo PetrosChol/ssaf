@@ -75,6 +75,7 @@ class Run:
         self.agent_map: dict = (json.loads(self._agent_map_path.read_text(encoding="utf-8-sig"))
                                 if self._agent_map_path.exists() else {})
         self.tree_baseline: dict[str, str] = self._load_tree_baseline()
+        self.frozen_tests: set[str] = self._load_frozen_tests()
         # The tree as the current agent phase found it (set by agents.execute).
         self.tree_before: dict[str, str] | None = None
 
@@ -97,6 +98,25 @@ class Run:
         baseline = dict(permissions.snapshot(self))
         path.write_text(json.dumps(baseline, indent=2, sort_keys=True), encoding="utf-8")
         return baseline
+
+    def _load_frozen_tests(self) -> set[str]:
+        """Every test file that existed when the session began. No agent may change them.
+
+        Recorded once, at session creation, like the tree baseline: a test the
+        tester wrote in THIS session is its own work and stays editable when
+        a later ADW joins the session, while a test that predates the session
+        is the yardstick the session's work is measured by.
+        """
+        path = self.session_dir / "frozen_tests.json"
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                return set(data) if isinstance(data, list) else set()
+            except ValueError:
+                return set()
+        frozen = permissions.existing_tests(self)
+        path.write_text(json.dumps(sorted(frozen), indent=2), encoding="utf-8")
+        return frozen
 
     def operator_paths(self) -> list[str]:
         """Baseline paths that are still exactly as the operator left them."""

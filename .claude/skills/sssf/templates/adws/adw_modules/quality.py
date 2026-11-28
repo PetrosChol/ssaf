@@ -132,7 +132,7 @@ def _run(spec: QualityCheckSpec, run) -> QualityCheckResult:
     output_dir = _check_dir(run, spec.name)
     output_artifact = output_dir / "command.log"
     command = shlex.join(spec.argv)
-    env = operator_env()             # the engineer's own shell environment
+    env = {**operator_env(), **spec.env}   # the engineer's own shell environment
 
     run.console.note(f"quality {spec.name}: {command}")
     started_at = now_iso()
@@ -223,6 +223,19 @@ def _test_spec(paths: list[str] | None = None) -> QualityCheckSpec:
 def test(run, paths: list[str] | None = None) -> QualityCheckResult:
     """Run the project's test suite. The highest-value block to wire up first."""
     return _run(_test_spec(paths), run)
+
+
+def run_mutant(run, paths: list[str], name: str, timeout_seconds: int) -> QualityCheckResult:
+    """The test command over `paths`, against a mutated file under test (see mutation.py).
+
+    No bytecode is written: a mutant must never leave a cache entry that a
+    later run — mutant or original — could be served instead of its source.
+    """
+    spec = _test_spec(paths)
+    spec.name = name
+    spec.timeout_seconds = timeout_seconds
+    spec.env = {"PYTHONDONTWRITEBYTECODE": "1"}
+    return _run(spec, run)
 
 
 def test_configured() -> bool:

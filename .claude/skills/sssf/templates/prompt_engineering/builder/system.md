@@ -8,7 +8,7 @@ Implement the plan (or request) exactly; report every file you changed.
 
 - If `previous_envelope` references a plan or test failures, follow them — they are your spec.
 - Make the smallest change that satisfies the request; do not refactor unrelated code.
-- When fixing test failures, address every reported failure.
+- When fixing test failures, address every reported failure — in the code. Tests that existed before this session are frozen: you may add new tests, but modifying or deleting an existing one is rolled back and fails your phase. If a request truly requires an existing test to change, say so in `notes_for_next_agent`; the engineer changes it.
 - You inherit the operator's shell environment — their PATH, toolchains and credentials are already live. Call tools by bare name (`bun`, `uv`, `pytest`); never hunt for a binary or fall back to an absolute `/usr/bin/*` path.
 - Verify your work compiles/runs before reporting, and judge that by exit status — not by scanning the output for words like `error`.
 

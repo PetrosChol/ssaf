@@ -16,6 +16,8 @@ Three rules make "never touch the original code" a fact rather than a request:
   * the file under test is snapshotted before the tester runs and compared
     after every tester phase, so even a target that happens to match a test
     glob cannot be edited (`guard_target`);
+  * tests that existed before the session are frozen (permissions.py), so the
+    tester adds new test files and never edits the ones already there;
   * a failing test the tester believes is CORRECT is reported as a suspected
     bug and left failing. Rewriting a test until it agrees with the code would
     turn a found bug into a passing test that guarantees the bug stays.
@@ -28,13 +30,14 @@ import json
 from pathlib import Path
 
 from . import agents, permissions
-from .data_types import (ApprovedPlan, GateReport, SSSFConfig, TargetSnapshot, TesterOutput,
-                         TestPlanOutput, TestRequest)
+from .data_types import (ApprovedPlan, GateReport, Mutant, MutationOutput, MutationResult,
+                         SSSFConfig, TargetSnapshot, TesterOutput, TestPlanOutput, TestRequest)
 
 REQUEST_FILE = "test_request.json"   # target + tests folder, written by code, not by an agent
 PLAN_FILE = "test_plan.md"
 PLAN_DIGEST = "test_plan.sha256"      # the planner's version, to tell if the engineer edited it
 BUG_REPORT = "suspected_bugs.md"
+MUTATION_REPORT = "surviving_mutants.md"
 PLANNER = "test_planner"
 TESTER = "tester"
 
@@ -193,10 +196,13 @@ def plan_complete(envelope: TestPlanOutput, run) -> GateReport:
     report.check("test_files", bool(envelope.test_files),
                  ", ".join(envelope.test_files) or "name the test file(s) the tests will live in")
     folder = load_request(run.context_handoff_dir).tests_dir + "/"
+    frozen = set(getattr(run, "frozen_tests", ()) or ())
     for path in envelope.test_files:
-        ok = path.startswith(folder)
-        report.check(path, ok, f"inside {folder}" if ok else
-                     f"outside the tests folder {folder} — the only place the tester may write")
+        ok = path.startswith(folder) and path not in frozen
+        report.check(path, ok, f"inside {folder}, a new file" if ok else
+                     f"outside the tests folder {folder} — the only place the tester may write"
+                     if not path.startswith(folder) else
+                     "an existing test — frozen for this session; plan a NEW test file")
     return report
 
 
@@ -252,5 +258,63 @@ def write_bug_report(run, target: str, tester: TesterOutput, exhausted: bool) ->
     if not tester.suspected_bugs:
         lines += ["No suspected bug was named. The failures are unexplained — read the last test log.", ""]
     path = Path(run.context_handoff_dir) / BUG_REPORT
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+# ── mutation: can the new tests fail? ────────────────────────────────────────
+
+def unexplained(result: MutationResult, equivalents: dict[str, str]) -> list[Mutant]:
+    """Survivors the tester has not shown to be equivalent."""
+    return [m for m in result.survivors if m.id not in equivalents]
+
+
+def mutation_envelope(result: MutationResult, survivors: list[Mutant]) -> MutationOutput:
+    """Hand the survivors to the tester through the one door every handoff uses."""
+    return MutationOutput(
+        status="fail", target=result.target, killed=result.killed, total=len(result.mutants),
+        survivors=survivors,
+        summary=(f"mutation check: {result.killed} of {len(result.mutants)} deliberate breaks in "
+                 f"{result.target} were caught; {len(survivors)} went unnoticed"),
+        notes_for_next_agent=("Each survivor is a change to the code that every test still passes "
+                              "with. Add or sharpen a test that fails on it, or, if the change cannot "
+                              "alter behaviour, list it in equivalent_mutants with the reason."))
+
+
+def survivors_accounted_for(survivor_ids: list[str]):
+    """Gate factory: every survivor sent must be answered by a test change or an equivalence claim."""
+    def gate(envelope: TesterOutput, run) -> GateReport:
+        report = GateReport()
+        claimed = {e.id: e.reason for e in envelope.equivalent_mutants}
+        changed = bool(envelope.changed_files)
+        for mutant_id in survivor_ids:
+            reason = claimed.get(mutant_id, "").strip()
+            report.check(mutant_id, changed or bool(reason),
+                         f"equivalent: {reason}" if reason else "tests changed to catch it"
+                         if changed else "neither caught by a new or sharper test nor shown equivalent")
+        for mutant_id, reason in claimed.items():
+            if mutant_id in survivor_ids and not reason.strip():
+                report.check(mutant_id, False, "an equivalence claim needs a reason")
+        return report
+    gate.__name__ = "survivors_accounted_for"
+    return gate
+
+
+def write_mutation_report(run, result: MutationResult, survivors: list[Mutant],
+                          equivalents: dict[str, str]) -> Path:
+    """The engineer-facing record of tests that pass even when the code is broken."""
+    lines = [f"# Surviving mutants in `{result.target}`", "",
+             f"Session `{run.adw_id}`. The new tests pass, but they also pass when the code is "
+             f"deliberately broken in the ways below — {result.killed} of {len(result.mutants)} "
+             f"breaks were caught. Nothing was committed. Each survivor is behaviour no test pins "
+             f"down: add a test for it, or accept it as equivalent.", ""]
+    for mutant in survivors:
+        lines += [f"## `{mutant.id}`", "", "```diff", f"- {mutant.original}", f"+ {mutant.mutated}",
+                  "```", f"Test log with this break: `{mutant.output_artifact}`", ""]
+    if equivalents:
+        lines += ["## Claimed equivalent by the tester", ""]
+        lines += [f"- `{mutant_id}`: {reason}" for mutant_id, reason in equivalents.items()]
+        lines.append("")
+    path = Path(run.context_handoff_dir) / MUTATION_REPORT
     path.write_text("\n".join(lines), encoding="utf-8")
     return path

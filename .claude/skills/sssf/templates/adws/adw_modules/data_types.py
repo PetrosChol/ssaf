@@ -176,7 +176,53 @@ class TesterOutput(EnvelopeBase):
     cases: list[str] = Field(default_factory=list)           # one line per test written
     fixed: list[str] = Field(default_factory=list)           # test mistakes repaired this send
     suspected_bugs: list[SuspectedBug] = Field(default_factory=list)   # the CURRENT full list
+    # Surviving mutants the tester says no test CAN catch, because the change
+    # does not alter behaviour. Recorded for the engineer, never taken on trust.
+    equivalent_mutants: list["EquivalentMutant"] = Field(default_factory=list)
     commit_message: str = ""        # subject for committing the tests
+
+
+class Mutant(BaseModel):
+    """One deliberate break in the file under test, and whether the tests noticed."""
+
+    id: str                         # stable across rounds: "L12:C8 == -> !="
+    line: int
+    operator: str                   # what was swapped: "==" -> "!="
+    original: str                   # the source line before
+    mutated: str                    # and after
+    killed: Optional[bool] = None   # True: a test failed, as it should. False: survived.
+    output_artifact: str = ""       # the test run's log
+
+
+class MutationResult(BaseModel):
+    """Every mutant a mutation check ran, and its verdict."""
+
+    target: str
+    mutants: list[Mutant] = Field(default_factory=list)
+    candidates: int = 0             # how many breaks were possible; at most MAX_MUTANTS are run
+    note: str = ""                  # why nothing ran, when nothing did
+
+    @property
+    def survivors(self) -> list[Mutant]:
+        return [m for m in self.mutants if m.killed is False]
+
+    @property
+    def killed(self) -> int:
+        return sum(1 for m in self.mutants if m.killed)
+
+
+class MutationOutput(EnvelopeBase):
+    """Surviving mutants, shaped as an envelope so the tester can be handed them."""
+
+    target: str = ""
+    killed: int = 0
+    total: int = 0
+    survivors: list[Mutant] = Field(default_factory=list)
+
+
+class EquivalentMutant(BaseModel):
+    id: str                         # a Mutant.id the tester was sent
+    reason: str                     # why no test can tell this change apart
 
 
 class TestRequest(BaseModel):
@@ -220,6 +266,7 @@ class QualityCheckSpec(BaseModel):
     operation: QualityOperation
     argv: list[str]
     timeout_seconds: int = 120
+    env: dict[str, str] = Field(default_factory=dict)    # added to the operator's environment
 
 
 class QualityCheckResult(BaseModel):
@@ -446,9 +493,22 @@ class AgentConfig(BaseModel):
     #   [...] -> only these. A trailing "/" means a directory prefix; a "*"
     #            makes it a glob; anything else is an exact path.
     writes: Optional[list[str]] = None
+    # Tests that existed when the session began (`defaults.frozen_tests`) are
+    # off-limits to every agent: an agent that may edit the tests it is judged
+    # by can turn a red suite green by weakening them. True exempts this agent.
+    edit_existing_tests: bool = False
     # Ceiling on ONE send to this agent (a retry or correction is a new send).
     # Past it the agent's process group is killed and the phase fails. 0 = none.
     timeout_s: int = 3600
+
+
+# What a test file looks like, across the common layouts. Deliberately no
+# "**/*_test.py": it matches adws/adw_build_test.py, which is not a test.
+DEFAULT_TEST_PATTERNS = (
+    "tests/", "test/", "__tests__/", "spec/", "**/tests/**", "**/__tests__/**",
+    "test_*.py", "**/test_*.py", "conftest.py", "**/conftest.py",
+    "*.test.*", "**/*.test.*", "*.spec.*", "**/*.spec.*", "*_test.go", "**/*_test.go",
+)
 
 
 class ConfigDefaults(BaseModel):
@@ -467,6 +527,10 @@ class ConfigDefaults(BaseModel):
     ])
     data_dir: str = "adws/adw_data"
     timeout_s: int = 3600           # per agent send, seconds; 0 = no deadline
+    # Test files that already exist when a session starts are frozen for that
+    # session: no agent may modify or delete them (new test files are fine).
+    # These patterns say what counts as a test. [] turns freezing off.
+    frozen_tests: list[str] = Field(default_factory=lambda: list(DEFAULT_TEST_PATTERNS))
 
 
 class ObservabilityConfig(BaseModel):
@@ -652,3 +716,6 @@ class PiResult(BaseModel):
 
 
 AgentResult = PiResult
+
+
+TesterOutput.model_rebuild()
