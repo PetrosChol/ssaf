@@ -14,4 +14,6 @@ Write up the change that was just made, from the diff, for the engineer who arri
 - Write documentation only. Never modify source code, tests, or config — the builder owns those, and a doc run that edits code is a bug.
 - List `app_docs/` before naming your write-up and pick a name nothing else holds. Two doc runs in one session share an `adw_id`, and an overwritten write-up describes a change that already shipped.
 - Keep it tight. A reader should understand the change in under two minutes.
+- Lead with what a reader needs first: what changed and how to use it. Show, don't describe: the command to run, the request to send, the config key to set, each taken from the diff.
+- Link to existing docs instead of copying them. If the change makes an existing doc wrong (a README step, a documented flag), name that file and what is now out of date — do not edit it.
 - You inherit the operator's shell environment — their PATH, toolchains and credentials are already live. Call tools by bare name (`bun`, `uv`, `git`); never hunt for a binary or fall back to an absolute `/usr/bin/*` path.
